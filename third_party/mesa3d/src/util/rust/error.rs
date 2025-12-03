@@ -3,11 +3,11 @@
 
 use std::ffi::NulError;
 use std::io::Error as IoError;
+use std::num::ParseIntError;
 use std::num::TryFromIntError;
 use std::str::Utf8Error;
 
 use remain::sorted;
-#[cfg(any(target_os = "android", target_os = "linux"))]
 use rustix::io::Errno as RustixError;
 use thiserror::Error;
 
@@ -18,14 +18,16 @@ pub enum MesaError {
     /// An error with the MesaHandle
     #[error("invalid Mesa handle")]
     InvalidMesaHandle,
-    /// An input/output error occured.
-    #[error("an input/output error occur: {0}")]
+    /// An input/output error occurred.
+    #[error("an input/output error occurred: {0}")]
     IoError(IoError),
     /// Nul crate error.
-    #[error("Nul Error occured {0}")]
+    #[error("Nul Error occurred {0}")]
     NulError(NulError),
+    /// An attempted integer parsing failed.
+    #[error("int parsing failed: {0}")]
+    ParseIntError(ParseIntError),
     /// Rustix crate error.
-    #[cfg(any(target_os = "android", target_os = "linux"))]
     #[error("The errno is {0}")]
     RustixError(RustixError),
     /// An attempted integer conversion failed.
@@ -35,7 +37,7 @@ pub enum MesaError {
     #[error("the requested function is not implemented")]
     Unsupported,
     /// Utf8 error.
-    #[error("an utf8 error occured: {0}")]
+    #[error("an utf8 error occurred: {0}")]
     Utf8Error(Utf8Error),
     /// An error with a free form context, similar to anyhow
     #[error("operation failed: {0}")]
@@ -58,6 +60,12 @@ impl From<NulError> for MesaError {
 impl From<IoError> for MesaError {
     fn from(e: IoError) -> MesaError {
         MesaError::IoError(e)
+    }
+}
+
+impl From<ParseIntError> for MesaError {
+    fn from(e: ParseIntError) -> MesaError {
+        MesaError::ParseIntError(e)
     }
 }
 

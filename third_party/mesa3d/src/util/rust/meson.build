@@ -34,7 +34,7 @@ dep_zerocopy_derive = dependency('zerocopy-derive',
 dep_mesa3d_util = [dep_cfg_if, dep_thiserror, dep_remain, dep_zerocopy,
                    dep_zerocopy_derive]
 
-if host_machine.system() == 'linux'
+if host_machine.system() == 'linux' or host_machine.system() == 'windows'
   dep_rustix = dependency('rustix',
     version: '>= 0.38.31',
     fallback: ['rustix-1-rs', 'dep_rustix'],
@@ -52,7 +52,7 @@ if host_machine.system() == 'linux'
     fallback: ['errno-0.3-rs', 'dep_errno'],
     required: true,
   )
-  
+
   dep_mesa3d_util += [dep_rustix, dep_bitflags, dep_errno]
 endif
 

@@ -12,7 +12,6 @@ use std::io::Error as SysError;
 use std::io::IoSlice;
 use std::io::IoSliceMut;
 use std::mem::size_of;
-use std::mem::transmute;
 use std::mem::ManuallyDrop;
 use std::os::raw::c_char;
 use std::os::raw::c_int;
@@ -390,7 +389,8 @@ impl VirglRenderer {
             virgl_renderer_init(
                 cookie as *mut c_void,
                 virglrenderer_flags.into(),
-                transmute(VIRGL_RENDERER_CALLBACKS),
+                VIRGL_RENDERER_CALLBACKS as *const virgl_renderer_callbacks
+                    as *mut virgl_renderer_callbacks,
             )
         };
 
@@ -422,7 +422,6 @@ impl VirglRenderer {
             strides: query.out_strides,
             offsets: query.out_offsets,
             modifier: query.out_modifier,
-            guest_cpu_mappable: false,
         })
     }
 
@@ -595,7 +594,6 @@ impl RutabagaComponent for VirglRenderer {
                         strides: [info_ext.base.stride, 0, 0, 0], // Assuming single plane
                         offsets: [0, 0, 0, 0],                    // Assuming single plane
                         modifier: info_ext.modifiers,
-                        guest_cpu_mappable: false,
                     });
                 }
             }
@@ -615,6 +613,7 @@ impl RutabagaComponent for VirglRenderer {
             component_mask: 1 << (RutabagaComponentType::VirglRenderer as u8),
             size: 0,
             mapping: None,
+            guest_cpu_mappable: false,
         })
     }
 
@@ -795,6 +794,7 @@ impl RutabagaComponent for VirglRenderer {
             component_mask: 1 << (RutabagaComponentType::VirglRenderer as u8),
             size: resource_create_blob.size,
             mapping: None,
+            guest_cpu_mappable: false,
         })
     }
 
