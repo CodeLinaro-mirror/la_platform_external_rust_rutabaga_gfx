@@ -63,6 +63,15 @@ use crate::snapshot::RutabagaSnapshotWriter;
 use crate::virgl_renderer::VirglRenderer;
 use crate::RutabagaPaths;
 
+/// Trait for looking up exported file descriptors from virtio-fs.
+///
+/// Allows VMMs to use different data structures and concurrency strategies.
+/// The trait can be extended in the future to support inode-based lookups for O_PATH fds.
+pub trait VirtioFsLookup: Send + Sync {
+    /// Retrieves an exported file descriptor by filesystem ID and handle.
+    fn get_exported_descriptor(&self, fs_id: u64, handle: u64) -> RutabagaResult<OwnedDescriptor>;
+}
+
 const RUTABAGA_DEFAULT_WIDTH: u32 = 1280;
 const RUTABAGA_DEFAULT_HEIGHT: u32 = 1024;
 
@@ -1289,6 +1298,7 @@ pub struct RutabagaBuilder {
     debug_handler: Option<RutabagaDebugHandler>,
     renderer_features: Option<String>,
     server_descriptor: Option<OwnedDescriptor>,
+    virtiofs_lookup: Option<Arc<dyn VirtioFsLookup>>,
 }
 
 impl RutabagaBuilder {
@@ -1310,6 +1320,7 @@ impl RutabagaBuilder {
             debug_handler: None,
             renderer_features: None,
             server_descriptor: None,
+            virtiofs_lookup: None,
         }
     }
 
@@ -1411,6 +1422,15 @@ impl RutabagaBuilder {
         server_descriptor: Option<OwnedDescriptor>,
     ) -> RutabagaBuilder {
         self.server_descriptor = server_descriptor;
+        self
+    }
+
+    /// Set VirtioFS lookup implementation for the RutabagaBuilder
+    pub fn set_virtiofs_lookup(
+        mut self,
+        virtiofs_lookup: Arc<dyn VirtioFsLookup>,
+    ) -> RutabagaBuilder {
+        self.virtiofs_lookup = Some(virtiofs_lookup);
         self
     }
 
@@ -1528,7 +1548,11 @@ impl RutabagaBuilder {
                 rutabaga_components.insert(RutabagaComponentType::Magma, magma);
             }
 
-            let cross_domain = CrossDomain::init(self.paths.clone(), self.fence_handler.clone())?;
+            let cross_domain = CrossDomain::init(
+                self.paths.clone(),
+                self.fence_handler.clone(),
+                self.virtiofs_lookup.clone(),
+            )?;
             rutabaga_components.insert(RutabagaComponentType::CrossDomain, cross_domain);
             push_capset(RUTABAGA_CAPSET_CROSS_DOMAIN);
         }

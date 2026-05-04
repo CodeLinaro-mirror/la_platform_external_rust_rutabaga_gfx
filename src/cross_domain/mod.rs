@@ -5,6 +5,7 @@
 //! The cross-domain component type, specialized for allocating and sharing resources across domain
 //! boundaries.
 
+use log::error;
 use std::cmp::max;
 use std::collections::BTreeMap as Map;
 use std::collections::VecDeque;
@@ -15,7 +16,6 @@ use std::sync::Condvar;
 use std::sync::Mutex;
 use std::thread;
 
-use log::error;
 use mesa3d_util::create_pipe;
 use mesa3d_util::AsBorrowedDescriptor;
 use mesa3d_util::AsRawDescriptor;
@@ -30,8 +30,8 @@ use mesa3d_util::TubeType;
 use mesa3d_util::WaitContext;
 use mesa3d_util::WaitTimeout;
 use mesa3d_util::WritePipe;
-use mesa3d_util::MESA_HANDLE_TYPE_MEM_DMABUF;
-use mesa3d_util::MESA_HANDLE_TYPE_MEM_SHM;
+use mesa3d_util::MESA_HANDLE_TYPE_SIGNAL_EVENT_FD;
+
 use zerocopy::FromBytes;
 use zerocopy::Immutable;
 use zerocopy::IntoBytes;
@@ -43,6 +43,7 @@ use crate::handle::RutabagaHandle;
 use crate::rutabaga_core::RutabagaComponent;
 use crate::rutabaga_core::RutabagaContext;
 use crate::rutabaga_core::RutabagaResource;
+use crate::rutabaga_core::VirtioFsLookup;
 use crate::rutabaga_utils::Resource3DInfo;
 use crate::rutabaga_utils::ResourceCreateBlob;
 use crate::rutabaga_utils::RutabagaComponentType;
@@ -54,7 +55,6 @@ use crate::rutabaga_utils::RutabagaPath;
 use crate::rutabaga_utils::RutabagaResult;
 use crate::rutabaga_utils::RUTABAGA_BLOB_FLAG_USE_MAPPABLE;
 use crate::rutabaga_utils::RUTABAGA_BLOB_MEM_GUEST;
-use crate::rutabaga_utils::RUTABAGA_MAP_ACCESS_READ;
 use crate::rutabaga_utils::RUTABAGA_MAP_ACCESS_RW;
 use crate::rutabaga_utils::RUTABAGA_MAP_CACHE_CACHED;
 use crate::DrmFormat;
@@ -64,7 +64,10 @@ use crate::RutabagaGralloc;
 use crate::RutabagaGrallocBackendFlags;
 use crate::RutabagaGrallocFlags;
 
+mod atomic_memory_sentinel_manager;
 mod cross_domain_protocol;
+
+use atomic_memory_sentinel_manager::AtomicMemorySentinelManager;
 
 const CROSS_DOMAIN_CONTEXT_CHANNEL_ID: u64 = 1;
 const CROSS_DOMAIN_RESAMPLE_ID: u64 = 2;
@@ -79,21 +82,28 @@ enum CrossDomainItem {
     Blob(MesaHandle),
     WaylandReadPipe(ReadPipe),
     WaylandWritePipe(WritePipe),
+    Event(Event),
+    RegularFile(OwnedDescriptor),
+    Socket(OwnedDescriptor),
 }
 
 enum CrossDomainJob {
     HandleFence(RutabagaFence),
     AddReadPipe(u32),
     Finish,
+    AddAtomicMemorySentinel(u32, Event),
+    AddReadEvent(u32),
 }
 
 enum RingWrite<'a, T> {
     Write(T, Option<&'a [u8]>),
     WriteFromPipe(CrossDomainReadWrite, &'a mut ReadPipe, bool),
+    WriteFromEvent(CrossDomainReadWrite, &'a mut Event, bool),
 }
 
 type CrossDomainJobs = Mutex<Option<VecDeque<CrossDomainJob>>>;
 type CrossDomainItemState = Arc<Mutex<CrossDomainItems>>;
+type SentinelManager = Arc<Mutex<AtomicMemorySentinelManager>>;
 
 struct CrossDomainItems {
     descriptor_id: u32,
@@ -103,6 +113,7 @@ struct CrossDomainItems {
 
 struct CrossDomainState {
     context_resources: ContextResources,
+    sentinel_manager: SentinelManager,
     query_ring_id: u32,
     channel_ring_id: u32,
     connection: Option<Tube>,
@@ -123,7 +134,10 @@ struct CrossDomainContext {
     state: Option<Arc<CrossDomainState>>,
     context_resources: ContextResources,
     item_state: CrossDomainItemState,
+    sentinel_manager: SentinelManager,
     fence_handler: RutabagaFenceHandler,
+    virtiofs_lookup: Option<Arc<dyn VirtioFsLookup>>,
+    internal_sockets: Arc<Mutex<Map<u128, Tube>>>,
     worker_thread: Option<thread::JoinHandle<RutabagaResult<()>>>,
     resample_evt: Option<Event>,
     kill_evt: Option<Event>,
@@ -135,6 +149,8 @@ pub struct CrossDomain {
     paths: Option<Vec<RutabagaPath>>,
     gralloc: Arc<Mutex<RutabagaGralloc>>,
     fence_handler: RutabagaFenceHandler,
+    internal_sockets: Arc<Mutex<Map<u128, Tube>>>,
+    virtiofs_lookup: Option<Arc<dyn VirtioFsLookup>>,
 }
 
 // TODO(gurchetansingh): optimize the item tracker.  Each requirements blob is long-lived and can
@@ -175,12 +191,14 @@ impl CrossDomainState {
         query_ring_id: u32,
         channel_ring_id: u32,
         context_resources: ContextResources,
+        sentinel_manager: SentinelManager,
         connection: Option<Tube>,
     ) -> CrossDomainState {
         CrossDomainState {
             query_ring_id,
             channel_ring_id,
             context_resources,
+            sentinel_manager,
             connection,
             jobs: Mutex::new(Some(VecDeque::new())),
             jobs_cvar: Condvar::new(),
@@ -279,6 +297,24 @@ impl CrossDomainState {
                     bytes_read.try_into().map_err(MesaError::TryFromIntError)?;
                 cmd_slice.copy_from_slice(cmd_read.as_bytes());
             }
+            RingWrite::WriteFromEvent(mut cmd_read, ref mut event, readable) => {
+                if slice.len() < size_of::<CrossDomainReadWrite>() {
+                    return Err(RutabagaError::InvalidIovec);
+                }
+
+                let (cmd_slice, opaque_data_slice) =
+                    slice.split_at_mut(size_of::<CrossDomainReadWrite>());
+
+                if readable {
+                    let value = event.wait()?;
+                    bytes_read = 8;
+                    opaque_data_slice[0..8].copy_from_slice(&value.to_ne_bytes());
+                }
+
+                cmd_read.opaque_data_size =
+                    bytes_read.try_into().map_err(MesaError::TryFromIntError)?;
+                cmd_slice.copy_from_slice(cmd_read.as_bytes());
+            }
         }
 
         Ok(bytes_read)
@@ -305,7 +341,7 @@ impl CrossDomainWorker {
     fn handle_fence(
         &mut self,
         fence: RutabagaFence,
-        thread_resample_evt: &Event,
+        thread_resample_evt: &mut Event,
         receive_buf: &mut [u8],
     ) -> RutabagaResult<()> {
         let events = self.wait_ctx.wait(WaitTimeout::NoTimeout)?;
@@ -328,63 +364,7 @@ impl CrossDomainWorker {
         if let Some(event) = events.first() {
             match event.connection_id {
                 CROSS_DOMAIN_CONTEXT_CHANNEL_ID => {
-                    let (len, files) = self.state.receive_msg(receive_buf)?;
-                    let mut cmd_receive: CrossDomainSendReceive = Default::default();
-
-                    let num_files = files.len();
-                    cmd_receive.hdr.cmd = CROSS_DOMAIN_CMD_RECEIVE;
-                    cmd_receive.num_identifiers = files
-                        .len()
-                        .try_into()
-                        .map_err(|_| RutabagaError::InvalidCommandSize(files.len()))?;
-                    cmd_receive.opaque_data_size = len
-                        .try_into()
-                        .map_err(|_| RutabagaError::InvalidCommandSize(len))?;
-
-                    let iter = cmd_receive
-                        .identifiers
-                        .iter_mut()
-                        .zip(cmd_receive.identifier_types.iter_mut())
-                        .zip(cmd_receive.identifier_sizes.iter_mut())
-                        .zip(files)
-                        .take(num_files);
-
-                    for (((identifier, identifier_type), identifier_size), file) in iter {
-                        // Determine the descriptor type and size
-                        let desc_type = file
-                            .determine_type()
-                            .map_err(|e| RutabagaError::MesaError(e.into()))?;
-                        match desc_type {
-                            DescriptorType::Memory(size, handle_type) => {
-                                *identifier_type = CROSS_DOMAIN_ID_TYPE_VIRTGPU_BLOB;
-                                *identifier_size = size;
-
-                                let mesa_handle = MesaHandle {
-                                    os_handle: file,
-                                    handle_type,
-                                };
-                                *identifier =
-                                    add_item(&self.item_state, CrossDomainItem::Blob(mesa_handle));
-                            }
-                            DescriptorType::WritePipe => {
-                                *identifier_type = CROSS_DOMAIN_ID_TYPE_WRITE_PIPE;
-                                *identifier_size = 0;
-                                let write_pipe = WritePipe::new(file.as_raw_descriptor());
-                                std::mem::forget(file); // Prevent double-free since WritePipe now owns the descriptor
-                                *identifier = add_item(
-                                    &self.item_state,
-                                    CrossDomainItem::WaylandWritePipe(write_pipe),
-                                );
-                            }
-                            _ => return Err(RutabagaError::InvalidCrossDomainItemType),
-                        }
-                    }
-
-                    self.state.write_to_ring(
-                        RingWrite::Write(cmd_receive, Some(&receive_buf[0..len])),
-                        self.state.channel_ring_id,
-                    )?;
-                    self.fence_handler.call(fence);
+                    self.process_receive(fence, receive_buf)?;
                 }
                 CROSS_DOMAIN_RESAMPLE_ID => {
                     // The resample event is triggered when the job queue is in the following state:
@@ -403,21 +383,53 @@ impl CrossDomainWorker {
                 CROSS_DOMAIN_KILL_ID => {
                     self.fence_handler.call(fence);
                 }
+                id if id >= CROSS_DOMAIN_ATOMIC_MEMORY_SENTINEL_START as u64
+                    && id < CROSS_DOMAIN_PIPE_READ_START as u64 =>
+                {
+                    let memory_watcher_id: u32 =
+                        id.try_into().map_err(MesaError::TryFromIntError)?;
+                    let mut manager = self.state.sentinel_manager.lock().unwrap();
+                    let mut remove = false;
+                    let mut fence_opt = Some(fence);
+
+                    if manager.is_shutdown(memory_watcher_id) {
+                        if let Some(evt) = manager.get_event(memory_watcher_id) {
+                            self.wait_ctx.delete(evt.as_borrowed_descriptor())?;
+                        }
+                        remove = true;
+                    } else if let Some(cmd_memory_watcher) =
+                        manager.handle_event(memory_watcher_id)?
+                    {
+                        self.state.write_to_ring(
+                            RingWrite::Write(cmd_memory_watcher, None),
+                            self.state.channel_ring_id,
+                        )?;
+                        self.fence_handler.call(fence_opt.take().unwrap());
+                    }
+
+                    if let Some(fence) = fence_opt {
+                        self.state.add_job(CrossDomainJob::HandleFence(fence));
+                    }
+
+                    if remove {
+                        manager.remove_watcher(memory_watcher_id);
+                    }
+                }
                 _ => {
                     let mut items = self.item_state.lock().unwrap();
                     let mut cmd_read: CrossDomainReadWrite = Default::default();
-                    let pipe_id: u32 = event
+                    let item_id: u32 = event
                         .connection_id
                         .try_into()
                         .map_err(MesaError::TryFromIntError)?;
                     let bytes_read;
 
                     cmd_read.hdr.cmd = CROSS_DOMAIN_CMD_READ;
-                    cmd_read.identifier = pipe_id;
+                    cmd_read.identifier = item_id;
 
                     let item = items
                         .table
-                        .get_mut(&pipe_id)
+                        .get_mut(&item_id)
                         .ok_or(RutabagaError::InvalidCrossDomainItemId)?;
 
                     match item {
@@ -434,11 +446,19 @@ impl CrossDomainWorker {
                                 self.wait_ctx.delete(readpipe.as_borrowed_descriptor())?;
                             }
                         }
+                        CrossDomainItem::Event(ref mut evt) => {
+                            let ring_write =
+                                RingWrite::WriteFromEvent(cmd_read, evt, event.readable);
+                            bytes_read = self.state.write_to_ring::<CrossDomainReadWrite>(
+                                ring_write,
+                                self.state.channel_ring_id,
+                            )?;
+                        }
                         _ => return Err(RutabagaError::InvalidCrossDomainItemType),
                     }
 
                     if event.hung_up && bytes_read == 0 {
-                        items.table.remove(&pipe_id);
+                        items.table.remove(&item_id);
                     }
 
                     self.fence_handler.call(fence);
@@ -449,7 +469,89 @@ impl CrossDomainWorker {
         Ok(())
     }
 
-    fn run(&mut self, thread_kill_evt: Event, thread_resample_evt: Event) -> RutabagaResult<()> {
+    fn process_receive(
+        &mut self,
+        fence: RutabagaFence,
+        receive_buf: &mut [u8],
+    ) -> RutabagaResult<()> {
+        let (len, files) = self.state.receive_msg(receive_buf)?;
+        let mut cmd_receive: CrossDomainSendReceive = Default::default();
+
+        let num_files = files.len();
+        cmd_receive.hdr.cmd = CROSS_DOMAIN_CMD_RECEIVE;
+        cmd_receive.num_identifiers = files.len().try_into().map_err(MesaError::TryFromIntError)?;
+        cmd_receive.opaque_data_size = len.try_into().map_err(MesaError::TryFromIntError)?;
+
+        let iter = cmd_receive
+            .identifiers
+            .iter_mut()
+            .zip(cmd_receive.identifier_types.iter_mut())
+            .zip(cmd_receive.identifier_sizes.iter_mut())
+            .map(|((i, it), is)| (i, it, is))
+            .zip(files)
+            .take(num_files);
+
+        for ((identifier, identifier_type, identifier_size), file) in iter {
+            {
+                // Determine the descriptor type using the platform abstraction
+                let desc_type = file
+                    .determine_type()
+                    .map_err(|e| RutabagaError::MesaError(e.into()))?;
+
+                match desc_type {
+                    DescriptorType::Event => {
+                        *identifier_type = CROSS_DOMAIN_ID_TYPE_EVENT;
+                        *identifier_size = 0;
+                        let event = Event::try_from(MesaHandle {
+                            os_handle: file,
+                            handle_type: MESA_HANDLE_TYPE_SIGNAL_EVENT_FD,
+                        })?;
+                        *identifier = add_item(&self.item_state, CrossDomainItem::Event(event));
+                    }
+                    DescriptorType::Memory(size, handle_type) => {
+                        *identifier_type = CROSS_DOMAIN_ID_TYPE_VIRTGPU_BLOB;
+                        *identifier_size = size;
+
+                        let mesa_handle = MesaHandle {
+                            os_handle: file,
+                            handle_type,
+                        };
+                        *identifier =
+                            add_item(&self.item_state, CrossDomainItem::Blob(mesa_handle));
+                    }
+                    DescriptorType::WritePipe => {
+                        *identifier_type = CROSS_DOMAIN_ID_TYPE_WRITE_PIPE;
+                        *identifier_size = 0;
+                        let write_pipe = WritePipe::new(file.as_raw_descriptor());
+                        std::mem::forget(file); // WritePipe now owns the descriptor
+                        *identifier = add_item(
+                            &self.item_state,
+                            CrossDomainItem::WaylandWritePipe(write_pipe),
+                        );
+                    }
+                    DescriptorType::Socket(_) => {
+                        *identifier_type = CROSS_DOMAIN_ID_TYPE_SOCKET;
+                        *identifier_size = 0;
+                        *identifier = add_item(&self.item_state, CrossDomainItem::Socket(file));
+                    }
+                    _ => return Err(RutabagaError::InvalidCrossDomainItemType),
+                }
+            }
+        }
+
+        self.state.write_to_ring(
+            RingWrite::Write(cmd_receive, Some(&receive_buf[0..len])),
+            self.state.channel_ring_id,
+        )?;
+        self.fence_handler.call(fence);
+        Ok(())
+    }
+
+    fn run(
+        &mut self,
+        thread_kill_evt: Event,
+        mut thread_resample_evt: Event,
+    ) -> RutabagaResult<()> {
         self.wait_ctx.add(
             CROSS_DOMAIN_RESAMPLE_ID,
             thread_resample_evt.as_borrowed_descriptor(),
@@ -463,10 +565,10 @@ impl CrossDomainWorker {
         while let Some(job) = self.state.wait_for_job() {
             match job {
                 CrossDomainJob::HandleFence(fence) => {
-                    match self.handle_fence(fence, &thread_resample_evt, &mut receive_buf) {
+                    match self.handle_fence(fence, &mut thread_resample_evt, &mut receive_buf) {
                         Ok(()) => (),
                         Err(e) => {
-                            error!("Worker halting due to: {}", e);
+                            error!("Worker halting due to: {e}");
                             return Err(e);
                         }
                     }
@@ -485,6 +587,24 @@ impl CrossDomainWorker {
                         _ => return Err(RutabagaError::InvalidCrossDomainItemType),
                     }
                 }
+                CrossDomainJob::AddReadEvent(efd_id) => {
+                    let items = self.item_state.lock().unwrap();
+                    let item = items
+                        .table
+                        .get(&efd_id)
+                        .ok_or(RutabagaError::InvalidCrossDomainItemId)?;
+
+                    match item {
+                        CrossDomainItem::Event(event) => self
+                            .wait_ctx
+                            .add(efd_id as u64, event.as_borrowed_descriptor())?,
+                        _ => return Err(RutabagaError::InvalidCrossDomainItemType),
+                    }
+                }
+                CrossDomainJob::AddAtomicMemorySentinel(id, recv) => {
+                    self.wait_ctx
+                        .add(id as u64, recv.as_borrowed_descriptor())?;
+                }
                 CrossDomainJob::Finish => return Ok(()),
             }
         }
@@ -499,12 +619,15 @@ impl CrossDomain {
     pub fn init(
         paths: Option<Vec<RutabagaPath>>,
         fence_handler: RutabagaFenceHandler,
+        virtiofs_lookup: Option<Arc<dyn VirtioFsLookup>>,
     ) -> RutabagaResult<Box<dyn RutabagaComponent>> {
         let gralloc = RutabagaGralloc::new(RutabagaGrallocBackendFlags::new())?;
         Ok(Box::new(CrossDomain {
             paths,
             gralloc: Arc::new(Mutex::new(gralloc)),
             fence_handler,
+            internal_sockets: Arc::new(Mutex::new(Map::new())),
+            virtiofs_lookup,
         }))
     }
 }
@@ -525,6 +648,15 @@ impl CrossDomainContext {
         Ok(tube)
     }
 
+    fn get_internal_socket_connection(&mut self, uuid: u128) -> RutabagaResult<Tube> {
+        let mut sockets = self.internal_sockets.lock().unwrap();
+        let socket = sockets
+            .remove(&uuid)
+            .ok_or(RutabagaError::InvalidCrossDomainInternalSocketUuid)?;
+
+        Ok(socket)
+    }
+
     fn initialize(&mut self, cmd_init: &CrossDomainInit) -> RutabagaResult<()> {
         if !self
             .context_resources
@@ -538,6 +670,7 @@ impl CrossDomainContext {
         let query_ring_id = cmd_init.query_ring_id;
         let channel_ring_id = cmd_init.channel_ring_id;
         let context_resources = self.context_resources.clone();
+        let sentinel_manager = self.sentinel_manager.clone();
 
         // Zero means no requested channel.
         if cmd_init.channel_type != 0 {
@@ -550,7 +683,13 @@ impl CrossDomainContext {
                 return Err(RutabagaError::InvalidResourceId);
             }
 
-            let connection = self.get_connection(cmd_init)?;
+            let connection = if cmd_init.channel_type == CROSS_DOMAIN_CHANNEL_TYPE_INTERNAL_SOCKET {
+                self.get_internal_socket_connection(u128::from_le_bytes(
+                    cmd_init.internal_socket_uuid,
+                ))?
+            } else {
+                self.get_connection(cmd_init)?
+            };
 
             let kill_evt = Event::new()?;
             let thread_kill_evt = kill_evt.try_clone()?;
@@ -568,6 +707,7 @@ impl CrossDomainContext {
                 query_ring_id,
                 channel_ring_id,
                 context_resources,
+                sentinel_manager,
                 Some(connection),
             ));
 
@@ -596,6 +736,7 @@ impl CrossDomainContext {
                 query_ring_id,
                 channel_ring_id,
                 context_resources,
+                sentinel_manager,
                 None,
             )));
         }
@@ -649,17 +790,14 @@ impl CrossDomainContext {
 
     fn send(
         &mut self,
-        cmd_send: &CrossDomainSendReceive,
+        cmd_send: &mut CrossDomainSendReceive,
         opaque_data: &[u8],
     ) -> RutabagaResult<()> {
         let mut descriptors: Vec<OwnedDescriptor> = vec![];
         let mut write_pipe_opt: Option<WritePipe> = None;
         let mut read_pipe_id_opt: Option<u32> = None;
 
-        let num_identifiers = cmd_send
-            .num_identifiers
-            .try_into()
-            .map_err(MesaError::TryFromIntError)?;
+        let num_identifiers = cmd_send.num_identifiers as usize;
 
         if num_identifiers > CROSS_DOMAIN_MAX_IDENTIFIERS {
             return Err(MesaError::WithContext("max cross domain identifiers exceeded").into());
@@ -667,11 +805,13 @@ impl CrossDomainContext {
 
         let iter = cmd_send
             .identifiers
-            .iter()
-            .zip(cmd_send.identifier_types.iter())
+            .iter_mut()
+            .zip(cmd_send.identifier_types.iter_mut())
+            .zip(cmd_send.identifier_sizes.iter_mut())
+            .map(|((i, it), is)| (i, it, is))
             .take(num_identifiers);
 
-        for (identifier, identifier_type) in iter {
+        for (identifier, identifier_type, _identifier_size) in iter {
             if *identifier_type == CROSS_DOMAIN_ID_TYPE_VIRTGPU_BLOB {
                 let context_resources = self.context_resources.lock().unwrap();
 
@@ -726,6 +866,14 @@ impl CrossDomainContext {
                 // the read pipe can receive subsequent hang-up events.
                 write_pipe_opt = Some(write_pipe);
                 read_pipe_id_opt = Some(read_pipe_id);
+            } else if *identifier_type == CROSS_DOMAIN_ID_TYPE_VIRTIO_FS_BLOB {
+                if let Some(CrossDomainItem::RegularFile(file)) =
+                    self.item_state.lock().unwrap().table.remove(identifier)
+                {
+                    descriptors.push(file);
+                } else {
+                    return Err(RutabagaError::InvalidCrossDomainItemId);
+                }
             } else {
                 // Don't know how to handle anything else yet.
                 return Err(RutabagaError::InvalidCrossDomainItemType);
@@ -744,6 +892,107 @@ impl CrossDomainContext {
         }
 
         Ok(())
+    }
+
+    fn atomic_memory_sentinel_signal(
+        &mut self,
+        cmd_atomic_memory_sentinel_signal: &CrossDomainSignalAtomicMemorySentinel,
+    ) -> RutabagaResult<()> {
+        let manager = self.sentinel_manager.lock().unwrap();
+        manager.signal_watcher(cmd_atomic_memory_sentinel_signal.id)
+    }
+
+    fn atomic_memory_sentinel_destroy(
+        &mut self,
+        cmd_atomic_memory_sentinel_destroy: &CrossDomainDestroyAtomicMemorySentinel,
+    ) -> RutabagaResult<()> {
+        let mut manager = self.sentinel_manager.lock().unwrap();
+        manager.destroy_watcher(cmd_atomic_memory_sentinel_destroy.id)
+    }
+
+    fn atomic_memory_sentinel_new(
+        &mut self,
+        cmd_atomic_memory_sentinel_new: &CrossDomainCreateAtomicMemorySentinel,
+    ) -> RutabagaResult<()> {
+        let id = cmd_atomic_memory_sentinel_new.id;
+        let fs_id = cmd_atomic_memory_sentinel_new.fs_id;
+        let handle = cmd_atomic_memory_sentinel_new.handle;
+
+        let mut manager = self.sentinel_manager.lock().unwrap();
+        let evt = manager.create_watcher(id, fs_id, handle)?;
+
+        let state = self
+            .state
+            .as_ref()
+            .ok_or(RutabagaError::InvalidCrossDomainState)?;
+        state.add_job(CrossDomainJob::AddAtomicMemorySentinel(id, evt));
+
+        Ok(())
+    }
+
+    fn read_event_new(&mut self, cmd_event_new: &CrossDomainCreateEvent) -> RutabagaResult<()> {
+        let items = self.item_state.lock().unwrap();
+
+        if let Some(item) = items.table.get(&cmd_event_new.id) {
+            if let CrossDomainItem::Event(_) = item {
+                self.state
+                    .as_ref()
+                    .unwrap()
+                    .add_job(CrossDomainJob::AddReadEvent(cmd_event_new.id));
+                self.resample_evt.as_mut().unwrap().signal()?;
+                Ok(())
+            } else {
+                Err(RutabagaError::InvalidCrossDomainItemType)
+            }
+        } else {
+            Err(RutabagaError::InvalidCrossDomainItemId)
+        }
+    }
+
+    fn import_virtiofs_handle(
+        &mut self,
+        cmd_imp_handle: &CrossDomainImportVirtioFsHandle,
+    ) -> RutabagaResult<()> {
+        let mut items = self.item_state.lock().unwrap();
+
+        if items.table.contains_key(&cmd_imp_handle.id) {
+            return Err(RutabagaError::InvalidCrossDomainItemId);
+        }
+
+        let Some(ref lookup) = self.virtiofs_lookup else {
+            return Err(RutabagaError::InvalidCrossDomainState);
+        };
+
+        let file = lookup.get_exported_descriptor(cmd_imp_handle.fs_id, cmd_imp_handle.handle)?;
+
+        items
+            .table
+            .insert(cmd_imp_handle.id, CrossDomainItem::RegularFile(file));
+
+        Ok(())
+    }
+
+    fn socket_assign_uuid(
+        &mut self,
+        cmd_exp_socket: &CrossDomainAssignSocketUuid,
+    ) -> RutabagaResult<()> {
+        let mut items = self.item_state.lock().unwrap();
+
+        let item = items
+            .table
+            .remove(&cmd_exp_socket.id)
+            .ok_or(RutabagaError::InvalidCrossDomainItemId)?;
+
+        if let CrossDomainItem::Socket(fd) = item {
+            let mut sockets = self.internal_sockets.lock().unwrap();
+            sockets.insert(
+                u128::from_ne_bytes(cmd_exp_socket.socket_uuid),
+                Tube::try_from(fd)?,
+            );
+            Ok(())
+        } else {
+            Err(RutabagaError::InvalidCrossDomainItemType)
+        }
     }
 
     fn write(&self, cmd_write: &CrossDomainReadWrite, opaque_data: &[u8]) -> RutabagaResult<()> {
@@ -776,8 +1025,38 @@ impl CrossDomainContext {
 
                 Ok(())
             }
+            CrossDomainItem::Event(mut event) => {
+                let Ok(bytes) = <[u8; 8]>::try_from(opaque_data) else {
+                    return Err(RutabagaError::InvalidCrossDomainWriteLength);
+                };
+
+                event.add(u64::from_ne_bytes(bytes))?;
+
+                if cmd_write.hang_up == 0 {
+                    items
+                        .table
+                        .insert(cmd_write.identifier, CrossDomainItem::Event(event));
+                }
+
+                Ok(())
+            }
             _ => Err(RutabagaError::InvalidCrossDomainItemType),
         }
+    }
+
+    fn process_cmd_send(&mut self, commands: &mut [u8]) -> RutabagaResult<()> {
+        let opaque_data_offset = size_of::<CrossDomainSendReceive>();
+        let (mut cmd_send, _) = CrossDomainSendReceive::read_from_prefix(commands.as_bytes())
+            .map_err(|_| RutabagaError::InvalidCommandBuffer)?;
+
+        let opaque_data = commands
+            .get_mut(opaque_data_offset..opaque_data_offset + cmd_send.opaque_data_size as usize)
+            .ok_or(RutabagaError::InvalidCommandSize(
+                cmd_send.opaque_data_size as usize,
+            ))?;
+
+        self.send(&mut cmd_send, opaque_data)?;
+        Ok(())
     }
 }
 
@@ -792,7 +1071,7 @@ impl Drop for CrossDomainContext {
             match kill_evt.signal() {
                 Ok(_) => (),
                 Err(e) => {
-                    error!("failed to write cross domain kill event: {}", e);
+                    error!("failed to write cross domain kill event: {e}");
                 }
             }
 
@@ -804,11 +1083,44 @@ impl Drop for CrossDomainContext {
 }
 
 #[repr(C)]
-#[derive(Copy, Clone, Debug, Default, FromBytes, IntoBytes, Immutable)]
+#[derive(Copy, Clone, Default, FromBytes, IntoBytes, Immutable)]
 struct CrossDomainInitLegacy {
     hdr: CrossDomainHeader,
     query_ring_id: u32,
     channel_type: u32,
+}
+
+impl CrossDomainInitLegacy {
+    pub(crate) fn upgrade(&self) -> CrossDomainInit {
+        CrossDomainInit {
+            hdr: self.hdr,
+            query_ring_id: self.query_ring_id,
+            channel_ring_id: self.query_ring_id,
+            channel_type: self.channel_type,
+            internal_socket_uuid: [0; 16],
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Default, FromBytes, IntoBytes, Immutable)]
+pub struct CrossDomainInitV1 {
+    pub hdr: CrossDomainHeader,
+    pub query_ring_id: u32,
+    pub channel_ring_id: u32,
+    pub channel_type: u32,
+}
+
+impl CrossDomainInitV1 {
+    pub(crate) fn upgrade(&self) -> CrossDomainInit {
+        CrossDomainInit {
+            hdr: self.hdr,
+            query_ring_id: self.query_ring_id,
+            channel_ring_id: self.channel_ring_id,
+            channel_type: self.channel_type,
+            internal_socket_uuid: [0; 16],
+        }
+    }
 }
 
 impl RutabagaContext for CrossDomainContext {
@@ -876,14 +1188,10 @@ impl RutabagaContext for CrossDomainContext {
         // Items that are removed from the table after one usage.
         match item {
             CrossDomainItem::Blob(hnd) => {
-                let map_access = if hnd.handle_type == MESA_HANDLE_TYPE_MEM_SHM {
-                    RUTABAGA_MAP_ACCESS_READ
-                } else if hnd.handle_type == MESA_HANDLE_TYPE_MEM_DMABUF {
-                    RUTABAGA_MAP_ACCESS_RW
-                } else {
-                    // Default to READ for unknown types
-                    RUTABAGA_MAP_ACCESS_READ
-                };
+                let map_access = hnd
+                    .os_handle
+                    .determine_map_access_mode()
+                    .map_err(|e| RutabagaError::MesaError(e.into()))?;
                 let map_info = Some(RUTABAGA_MAP_CACHE_CACHED | map_access);
 
                 Ok(RutabagaResource {
@@ -917,25 +1225,23 @@ impl RutabagaContext for CrossDomainContext {
                 .map_err(|_| RutabagaError::InvalidCommandBuffer)?;
 
             match hdr.cmd {
-                CROSS_DOMAIN_CMD_INIT => {
-                    let cmd_init = match CrossDomainInit::read_from_prefix(commands) {
-                        Ok((cmd_init, _)) => cmd_init,
-                        _ => {
-                            if let Ok((cmd_init, _)) =
-                                CrossDomainInitLegacy::read_from_prefix(commands)
-                            {
-                                CrossDomainInit {
-                                    hdr: cmd_init.hdr,
-                                    query_ring_id: cmd_init.query_ring_id,
-                                    channel_ring_id: cmd_init.query_ring_id,
-                                    channel_type: cmd_init.channel_type,
-                                }
-                            } else {
-                                return Err(RutabagaError::InvalidCommandBuffer);
-                            }
-                        }
-                    };
-
+                CROSS_DOMAIN_CMD_INIT
+                    if hdr.cmd_size as usize == size_of::<CrossDomainInitLegacy>() =>
+                {
+                    let (cmd_init, _) = CrossDomainInitLegacy::read_from_prefix(commands)
+                        .map_err(|_e| RutabagaError::InvalidCommandBuffer)?;
+                    self.initialize(&cmd_init.upgrade())?;
+                }
+                CROSS_DOMAIN_CMD_INIT
+                    if hdr.cmd_size as usize == size_of::<CrossDomainInitV1>() =>
+                {
+                    let (cmd_init, _) = CrossDomainInitV1::read_from_prefix(commands)
+                        .map_err(|_e| RutabagaError::InvalidCommandBuffer)?;
+                    self.initialize(&cmd_init.upgrade())?;
+                }
+                CROSS_DOMAIN_CMD_INIT if hdr.cmd_size as usize == size_of::<CrossDomainInit>() => {
+                    let (cmd_init, _) = CrossDomainInit::read_from_prefix(commands)
+                        .map_err(|_e| RutabagaError::InvalidCommandBuffer)?;
                     self.initialize(&cmd_init)?;
                 }
                 CROSS_DOMAIN_CMD_GET_IMAGE_REQUIREMENTS => {
@@ -946,20 +1252,7 @@ impl RutabagaContext for CrossDomainContext {
                     self.get_image_requirements(&cmd_get_reqs)?;
                 }
                 CROSS_DOMAIN_CMD_SEND => {
-                    let opaque_data_offset = size_of::<CrossDomainSendReceive>();
-                    let (cmd_send, _) = CrossDomainSendReceive::read_from_prefix(commands)
-                        .map_err(|_e| RutabagaError::InvalidCommandBuffer)?;
-
-                    let opaque_data = commands
-                        .get_mut(
-                            opaque_data_offset
-                                ..opaque_data_offset + cmd_send.opaque_data_size as usize,
-                        )
-                        .ok_or(RutabagaError::InvalidCommandSize(
-                            cmd_send.opaque_data_size as usize,
-                        ))?;
-
-                    self.send(&cmd_send, opaque_data)?;
+                    self.process_cmd_send(commands)?;
                 }
                 CROSS_DOMAIN_CMD_POLL => {
                     // Actual polling is done in the subsequent when creating a fence.
@@ -979,6 +1272,41 @@ impl RutabagaContext for CrossDomainContext {
                         ))?;
 
                     self.write(&cmd_write, opaque_data)?;
+                }
+                CROSS_DOMAIN_CMD_CREATE_ATOMIC_MEMORY_SENTINEL => {
+                    let (cmd_atomic_memory_sentinel_new, _) =
+                        CrossDomainCreateAtomicMemorySentinel::read_from_prefix(commands)
+                            .map_err(|_e| RutabagaError::InvalidCommandBuffer)?;
+                    self.atomic_memory_sentinel_new(&cmd_atomic_memory_sentinel_new)?;
+                }
+                CROSS_DOMAIN_CMD_SIGNAL_ATOMIC_MEMORY_SENTINEL => {
+                    let (cmd_atomic_memory_sentinel_signal, _) =
+                        CrossDomainSignalAtomicMemorySentinel::read_from_prefix(commands)
+                            .map_err(|_e| RutabagaError::InvalidCommandBuffer)?;
+                    self.atomic_memory_sentinel_signal(&cmd_atomic_memory_sentinel_signal)?;
+                }
+                CROSS_DOMAIN_CMD_DESTROY_ATOMIC_MEMORY_SENTINEL => {
+                    let (cmd_atomic_memory_sentinel_destroy, _) =
+                        CrossDomainDestroyAtomicMemorySentinel::read_from_prefix(commands)
+                            .map_err(|_e| RutabagaError::InvalidCommandBuffer)?;
+                    self.atomic_memory_sentinel_destroy(&cmd_atomic_memory_sentinel_destroy)?;
+                }
+                CROSS_DOMAIN_CMD_READ_CREATE_EVENT => {
+                    let (cmd_new_evt, _) = CrossDomainCreateEvent::read_from_prefix(commands)
+                        .map_err(|_| RutabagaError::InvalidCommandBuffer)?;
+                    self.read_event_new(&cmd_new_evt)?;
+                }
+                CROSS_DOMAIN_CMD_ASSIGN_SOCKET_UUID => {
+                    let (cmd_exp_socket, _) =
+                        CrossDomainAssignSocketUuid::read_from_prefix(commands.as_bytes())
+                            .map_err(|_| RutabagaError::InvalidCommandBuffer)?;
+                    self.socket_assign_uuid(&cmd_exp_socket)?;
+                }
+                CROSS_DOMAIN_CMD_IMPORT_VIRTIOFS_HANDLE => {
+                    let (cmd_imp_handle, _) =
+                        CrossDomainImportVirtioFsHandle::read_from_prefix(commands.as_bytes())
+                            .map_err(|_| RutabagaError::InvalidCommandBuffer)?;
+                    self.import_virtiofs_handle(&cmd_imp_handle)?;
                 }
                 _ => return Err(MesaError::WithContext("invalid cross domain command").into()),
             }
@@ -1107,7 +1435,12 @@ impl RutabagaComponent for CrossDomain {
             state: None,
             context_resources: Arc::new(Mutex::new(Default::default())),
             item_state: Arc::new(Mutex::new(Default::default())),
+            sentinel_manager: Arc::new(Mutex::new(AtomicMemorySentinelManager::new(
+                self.virtiofs_lookup.clone(),
+            ))),
             fence_handler,
+            virtiofs_lookup: self.virtiofs_lookup.clone(),
+            internal_sockets: self.internal_sockets.clone(),
             worker_thread: None,
             resample_evt: None,
             kill_evt: None,

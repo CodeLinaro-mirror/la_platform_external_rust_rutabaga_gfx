@@ -271,6 +271,9 @@ pub enum RutabagaError {
     /// Invalid cross domain channel
     #[error("invalid cross domain channel")]
     InvalidCrossDomainChannel,
+    /// Invalid cross domain internal socket UUID
+    #[error("invalid cross domain internal socket UUID")]
+    InvalidCrossDomainInternalSocketUuid,
     /// Invalid cross domain item ID
     #[error("invalid cross domain item id")]
     InvalidCrossDomainItemId,
@@ -280,6 +283,9 @@ pub enum RutabagaError {
     /// Invalid cross domain state
     #[error("invalid cross domain state")]
     InvalidCrossDomainState,
+    /// Invalid cross domain write length for item type
+    #[error("invalid cross domain write length for item type")]
+    InvalidCrossDomainWriteLength,
     /// Invalid gralloc backend.
     #[error("invalid gralloc backend")]
     InvalidGrallocBackend,
@@ -608,6 +614,10 @@ impl Transfer3D {
 /// Rutabaga path types
 pub const RUTABAGA_PATH_TYPE_WAYLAND: u32 = 0x0001;
 pub const RUTABAGA_PATH_TYPE_GPU: u32 = 0x0002;
+pub const RUTABAGA_PATH_TYPE_PIPEWIRE: u32 = 0x0010;
+pub const RUTABAGA_PATH_TYPE_X11: u32 = 0x0011;
+pub const RUTABAGA_PATH_TYPE_DBUS_SESSION: u32 = 0x0012;
+pub const RUTABAGA_PATH_TYPE_DBUS_SYSTEM: u32 = 0x0013;
 
 pub type RutabagaPaths = Vec<RutabagaPath>;
 
@@ -648,7 +658,6 @@ impl RutabagaComponentType {
 pub const RUTABAGA_HANDLE_TYPE_PLATFORM_SCREEN_BUFFER_QNX: u32 = 0x01000000;
 pub const RUTABAGA_HANDLE_TYPE_PLATFORM_EGL_NATIVE_PIXMAP: u32 = 0x02000000;
 pub const RUTABAGA_HANDLE_TYPE_PLATFORM_AHB: u32 = 0x03000000;
-
 
 #[derive(Clone)]
 pub struct RutabagaHandler<S> {
