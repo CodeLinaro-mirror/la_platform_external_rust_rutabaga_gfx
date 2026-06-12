@@ -57,6 +57,8 @@ jobs:
           sudo ninja -C build install
       - name: Setup Meson build directory
         run: meson setup amd64-build -Dfeatures="gfxstream" -Dffi=true -Dkumquat=true -Dbuild-tests=true
+      - name: Build
+        run: ninja -C amd64-build
       - name: Run tests
         run: meson test -C amd64-build
 
@@ -177,12 +179,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             build-essential \
-            meson \
-            ninja-build \
             pkg-config \
             mingw-w64 \
             mingw-w64-tools
-
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.x'
+      - name: Install Meson and Ninja
+        run: python -m pip install --upgrade pip meson ninja pyyaml
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
