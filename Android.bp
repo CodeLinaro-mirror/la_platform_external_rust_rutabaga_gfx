@@ -25,12 +25,8 @@ license {
 }
 
 common_host_properties = {
-    features: ["vulkano"],
     shared_libs: [
         "libgfxstream_backend",
-    ],
-    rustlibs: [
-        "libvulkano",
     ],
 }
 
