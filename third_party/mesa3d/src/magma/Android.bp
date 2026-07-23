@@ -1,6 +1,12 @@
 /*
- * Copyright (C) 2025 Android Open Source Project
+ * Copyright (C) 2025-2026 The Magma GPU Project
  * SPDX-License-Identifier: Apache-2.0
+ *
+ * Generated via:
+ *   https://github.com/mesonbuild/meson/tree/master/mesonbuild/convert
+ *
+ * Submit patches, do not hand-edit.
+ *
  */
 
 package {
@@ -8,166 +14,246 @@ package {
     default_applicable_licenses: ["external_rutabaga_gfx_license"],
 }
 
-rust_bindgen {
-    name: "libmesa3d_magma_drm_bindgen_rutabaga",
-    crate_name: "mesa3d_magma_drm_bindgen",
-    wrapper_src: "headers/drm.h",
-    source_stem: "drm_bindings",
-    bindgen_flags: [
-        "--with-derive-default",
-        "--allowlist-var",
-        "DRM_.+",
-        "--allowlist-var",
-        "drm_.+",
-        "--allowlist-type",
-        "drm_.+",
-        "--no-prepend-enum-name",
-        "--no-doc-comments",
-        "--no-layout-tests",
-    ],
-    host_supported: true,
+rust_defaults {
+    name: "magma_args",
     vendor_available: true,
-    apex_available: ["com.android.virt"],
+    host_supported: true,
+    cfgs: [
+        "avoid_cargo",
+    ],
 }
 
 rust_bindgen {
-    name: "libmesa3d_magma_amdgpu_bindgen_rutabaga",
-    crate_name: "mesa3d_magma_amdgpu_bindgen",
-    wrapper_src: "headers/amdgpu_drm.h",
-    source_stem: "amdgpu_bindings",
+    name: "libamdgpu_drm_h_bindgen_internal",
+    crate_name: "amdgpu_drm_h_bindgen_internal",
+    vendor_available: true,
+    apex_available: ["com.android.virt"],
+    wrapper_src: ":amdgpu_drm_h",
+    source_stem: "magma_gpu_magma_amdgpu_bindgen",
+    host_supported: true,
     bindgen_flags: [
         "--with-derive-default",
+        "--no-prepend-enum-name",
+        "--no-doc-comments",
+        "--no-layout-tests",
         "--allowlist-var",
         "DRM_AMDGPU_.+",
         "--allowlist-var",
         "AMDGPU_.+",
         "--allowlist-type",
         "drm_amdgpu_.+",
-        "--no-prepend-enum-name",
-        "--no-doc-comments",
-        "--no-layout-tests",
     ],
-    host_supported: true,
-    vendor_available: true,
-    apex_available: ["com.android.virt"],
 }
 
 rust_bindgen {
-    name: "libmesa3d_magma_msm_bindgen_rutabaga",
-    crate_name: "mesa3d_magma_msm_bindgen",
-    wrapper_src: "headers/msm_drm.h",
-    source_stem: "msm_bindings",
+    name: "libdrm_h_bindgen_internal",
+    crate_name: "drm_h_bindgen_internal",
+    vendor_available: true,
+    apex_available: ["com.android.virt"],
+    wrapper_src: ":drm_h",
+    source_stem: "magma_gpu_magma_drm_bindgen",
+    host_supported: true,
     bindgen_flags: [
         "--with-derive-default",
+        "--no-prepend-enum-name",
+        "--no-doc-comments",
+        "--no-layout-tests",
+        "--allowlist-var",
+        "DRM_.+",
+        "--allowlist-var",
+        "drm_.+",
+        "--allowlist-type",
+        "drm_.+",
+    ],
+}
+
+rust_bindgen {
+    name: "libi915_drm_h_bindgen_internal",
+    crate_name: "i915_drm_h_bindgen_internal",
+    vendor_available: true,
+    apex_available: ["com.android.virt"],
+    wrapper_src: ":i915_drm_h",
+    source_stem: "magma_gpu_magma_i915_bindgen",
+    host_supported: true,
+    bindgen_flags: [
+        "--with-derive-default",
+        "--no-prepend-enum-name",
+        "--no-doc-comments",
+        "--no-layout-tests",
+        "--allowlist-var",
+        "DRM_I915_.+",
+        "--allowlist-var",
+        "I915_.+",
+        "--allowlist-type",
+        "drm_i915_.+",
+    ],
+}
+
+rust_bindgen {
+    name: "libmsm_drm_h_bindgen_internal",
+    crate_name: "msm_drm_h_bindgen_internal",
+    vendor_available: true,
+    apex_available: ["com.android.virt"],
+    wrapper_src: ":msm_drm_h",
+    source_stem: "magma_gpu_magma_msm_bindgen",
+    host_supported: true,
+    bindgen_flags: [
+        "--with-derive-default",
+        "--no-prepend-enum-name",
+        "--no-doc-comments",
+        "--no-layout-tests",
         "--allowlist-var",
         "DRM_MSM_.+",
         "--allowlist-var",
         "MSM_.+",
         "--allowlist-type",
         "drm_msm_.+",
-        "--no-prepend-enum-name",
-        "--no-doc-comments",
-        "--no-layout-tests",
     ],
-    host_supported: true,
-    vendor_available: true,
-    apex_available: ["com.android.virt"],
 }
 
 rust_bindgen {
-    name: "libmesa3d_magma_virtgpu_bindgen_rutabaga",
-    crate_name: "mesa3d_magma_virtgpu_bindgen",
-    wrapper_src: "headers/virtgpu_drm.h",
-    source_stem: "virtgpu_bindings",
+    name: "libvirtgpu_drm_h_bindgen_internal",
+    crate_name: "virtgpu_drm_h_bindgen_internal",
+    vendor_available: true,
+    apex_available: ["com.android.virt"],
+    wrapper_src: ":virtgpu_drm_h",
+    source_stem: "magma_gpu_magma_virtgpu_bindgen",
+    host_supported: true,
     bindgen_flags: [
         "--with-derive-default",
+        "--no-prepend-enum-name",
+        "--no-doc-comments",
+        "--no-layout-tests",
         "--allowlist-var",
-        "DRM_VIRTPU.+",
+        "DRM_VIRTGPU_.+",
         "--allowlist-var",
         "VIRTGPU_.+",
         "--allowlist-type",
         "drm_virtgpu_.+",
-        "--no-prepend-enum-name",
-        "--no-doc-comments",
-        "--no-layout-tests",
     ],
-    host_supported: true,
-    vendor_available: true,
-    apex_available: ["com.android.virt"],
 }
 
 rust_bindgen {
-    name: "libmesa3d_magma_i915_bindgen_rutabaga",
-    crate_name: "mesa3d_magma_i915_bindgen",
-    wrapper_src: "headers/i915_drm.h",
-    source_stem: "i915_bindings",
+    name: "libxe_drm_h_bindgen_internal",
+    crate_name: "xe_drm_h_bindgen_internal",
+    vendor_available: true,
+    apex_available: ["com.android.virt"],
+    wrapper_src: ":xe_drm_h",
+    source_stem: "magma_gpu_magma_xe_bindgen",
+    host_supported: true,
     bindgen_flags: [
         "--with-derive-default",
-        "--allowlist-var",
-        "DRM_I915.+",
-        "--allowlist-var",
-        "I915_.+",
-        "--allowlist-type",
-        "drm_i915_.+",
         "--no-prepend-enum-name",
         "--no-doc-comments",
         "--no-layout-tests",
-    ],
-    host_supported: true,
-    vendor_available: true,
-    apex_available: ["com.android.virt"],
-}
-
-rust_bindgen {
-    name: "libmesa3d_magma_xe_bindgen_rutabaga",
-    crate_name: "mesa3d_magma_xe_bindgen",
-    wrapper_src: "headers/xe_drm.h",
-    source_stem: "xe_bindings",
-    bindgen_flags: [
-        "--with-derive-default",
         "--allowlist-var",
-        "DRM_XE.+",
+        "DRM_XE_.+",
         "--allowlist-var",
         "XE_.+",
         "--allowlist-type",
         "drm_xe_.+",
-        "--no-prepend-enum-name",
-        "--no-doc-comments",
-        "--no-layout-tests",
     ],
-    host_supported: true,
-    vendor_available: true,
-    apex_available: ["com.android.virt"],
 }
 
 rust_library {
-    name: "libmesa3d_magma_android_rutabaga",
-    host_supported: true,
+    name: "libmagma_gpu_magma",
     vendor_available: true,
-    crate_name: "mesa3d_magma",
-    cargo_env_compat: true,
-    cargo_pkg_version: "0.1.62",
-    crate_root: "lib.rs",
+    apex_available: ["com.android.virt"],
     edition: "2021",
-    cfgs: ["avoid_cargo"],
+    crate_root: "lib.rs",
+    crate_name: "magma_gpu_magma",
+    host_supported: true,
+    defaults: [
+        "magma_args",
+    ],
     rustlibs: [
         "libcfg_if",
+        "liblibc",
         "liblog_rust",
-        "libmesa3d_util_rutabaga",
-        "libmesa3d_protocols_rutabaga",
-        "libvirtgpu_kumquat_rutabaga",
+        "libmagma_gpu_magma_amdgpu_bindgen",
+        "libmagma_gpu_magma_drm_bindgen",
+        "libmagma_gpu_magma_i915_bindgen",
+        "libmagma_gpu_magma_msm_bindgen",
+        "libmagma_gpu_magma_virtgpu_bindgen",
+        "libmagma_gpu_magma_xe_bindgen",
+        "libmagma_gpu_rutabaga",
+        "librustix",
         "libthiserror",
         "libzerocopy",
-        "librustix",
-        "liblibc",
-        // Bindgen libraries
-        "libmesa3d_magma_amdgpu_bindgen_rutabaga",
-        "libmesa3d_magma_drm_bindgen_rutabaga",
-        "libmesa3d_magma_i915_bindgen_rutabaga",
-        "libmesa3d_magma_msm_bindgen_rutabaga",
-        "libmesa3d_magma_virtgpu_bindgen_rutabaga",
-        "libmesa3d_magma_xe_bindgen_rutabaga",
     ],
-    proc_macros: ["libremain"],
+    proc_macros: [
+        "libremain",
+    ],
+}
+
+rust_library {
+    name: "libmagma_gpu_magma_amdgpu_bindgen",
+    vendor_available: true,
     apex_available: ["com.android.virt"],
+    edition: "2021",
+    crate_name: "magma_gpu_magma_amdgpu_bindgen",
+    host_supported: true,
+    srcs: [
+        ":libamdgpu_drm_h_bindgen_internal",
+    ],
+}
+
+rust_library {
+    name: "libmagma_gpu_magma_drm_bindgen",
+    vendor_available: true,
+    apex_available: ["com.android.virt"],
+    edition: "2021",
+    crate_name: "magma_gpu_magma_drm_bindgen",
+    host_supported: true,
+    srcs: [
+        ":libdrm_h_bindgen_internal",
+    ],
+}
+
+rust_library {
+    name: "libmagma_gpu_magma_i915_bindgen",
+    vendor_available: true,
+    apex_available: ["com.android.virt"],
+    edition: "2021",
+    crate_name: "magma_gpu_magma_i915_bindgen",
+    host_supported: true,
+    srcs: [
+        ":libi915_drm_h_bindgen_internal",
+    ],
+}
+
+rust_library {
+    name: "libmagma_gpu_magma_msm_bindgen",
+    vendor_available: true,
+    apex_available: ["com.android.virt"],
+    edition: "2021",
+    crate_name: "magma_gpu_magma_msm_bindgen",
+    host_supported: true,
+    srcs: [
+        ":libmsm_drm_h_bindgen_internal",
+    ],
+}
+
+rust_library {
+    name: "libmagma_gpu_magma_virtgpu_bindgen",
+    vendor_available: true,
+    apex_available: ["com.android.virt"],
+    edition: "2021",
+    crate_name: "magma_gpu_magma_virtgpu_bindgen",
+    host_supported: true,
+    srcs: [
+        ":libvirtgpu_drm_h_bindgen_internal",
+    ],
+}
+
+rust_library {
+    name: "libmagma_gpu_magma_xe_bindgen",
+    vendor_available: true,
+    apex_available: ["com.android.virt"],
+    edition: "2021",
+    crate_name: "magma_gpu_magma_xe_bindgen",
+    host_supported: true,
+    srcs: [
+        ":libxe_drm_h_bindgen_internal",
+    ],
 }

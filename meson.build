@@ -5,7 +5,7 @@ project(
   'rutabaga_gfx',
   ['rust', 'c'],
   license : 'BSD-3-Clause AND MIT',
-  version: '0.1.76',
+  version: '0.1.80',
   meson_version: '>=1.3.0',
   default_options : [
     'rust_std=2021',
@@ -45,6 +45,7 @@ if with_gfxstream
   dep_gfxstream = dependency('gfxstream_backend', version: '>= 0.1.2')
   rutabaga_args += ['--cfg', 'feature="gfxstream"']
   dep_rutabaga_gfx += dep_gfxstream
+  dep_rutabaga_gfx += dependency('libc++', required: false)
 endif
 
 if with_virgl_renderer

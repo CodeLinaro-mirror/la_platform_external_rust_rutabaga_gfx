@@ -1,0 +1,57 @@
+/*
+ * Copyright (C) 2025-2026 The Magma GPU Project
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Generated via:
+ *   https://github.com/mesonbuild/meson/tree/master/mesonbuild/convert
+ *
+ * Submit patches, do not hand-edit.
+ *
+ */
+
+package {
+    // See: http://go/android-license-faq
+    default_applicable_licenses: ["external_rutabaga_gfx_license"],
+}
+
+filegroup {
+    name: "amdgpu_drm_h",
+    srcs: [
+        "amdgpu_drm.h",
+    ],
+}
+
+filegroup {
+    name: "drm_h",
+    srcs: [
+        "drm.h",
+    ],
+}
+
+filegroup {
+    name: "i915_drm_h",
+    srcs: [
+        "i915_drm.h",
+    ],
+}
+
+filegroup {
+    name: "msm_drm_h",
+    srcs: [
+        "msm_drm.h",
+    ],
+}
+
+filegroup {
+    name: "virtgpu_drm_h",
+    srcs: [
+        "virtgpu_drm.h",
+    ],
+}
+
+filegroup {
+    name: "xe_drm_h",
+    srcs: [
+        "xe_drm.h",
+    ],
+}

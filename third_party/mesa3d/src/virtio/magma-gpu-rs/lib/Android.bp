@@ -1,0 +1,38 @@
+/*
+ * Copyright (C) 2025-2026 The Magma GPU Project
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Generated via:
+ *   https://github.com/mesonbuild/meson/tree/master/mesonbuild/convert
+ *
+ * Submit patches, do not hand-edit.
+ *
+ */
+
+package {
+    // See: http://go/android-license-faq
+    default_applicable_licenses: ["external_rutabaga_gfx_license"],
+}
+
+rust_library {
+    name: "libmagma_gpu_rutabaga",
+    vendor_available: true,
+    apex_available: ["com.android.virt"],
+    edition: "2021",
+    crate_root: "lib.rs",
+    crate_name: "magma_gpu",
+    host_supported: true,
+    defaults: [
+        "rust_global_args_rutabaga",
+    ],
+    rustlibs: [
+        "libcfg_if",
+        "liblog_rust",
+        "librustix",
+        "libthiserror",
+        "libzerocopy",
+    ],
+    proc_macros: [
+        "libremain",
+    ],
+}
