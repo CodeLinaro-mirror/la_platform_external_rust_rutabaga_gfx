@@ -80,12 +80,26 @@ rust_bindgen {
         "--no-prepend-enum-name",
         "--no-doc-comments",
         "--no-layout-tests",
+        "--flexarray-dst",
+        "--with-derive-custom",
+        "drm_i915_gem_memory_class_instance=zerocopy::FromBytes,zerocopy::Immutable,zerocopy::KnownLayout",
+        "--with-derive-custom",
+        "drm_i915_memory_region_info=zerocopy::FromBytes,zerocopy::Immutable,zerocopy::KnownLayout",
+        "--with-derive-custom",
+        "drm_i915_memory_region_info__bindgen_ty_1=zerocopy::FromBytes,zerocopy::Immutable,zerocopy::KnownLayout",
+        "--with-derive-custom",
+        "drm_i915_memory_region_info__bindgen_ty_1__bindgen_ty_1=zerocopy::FromBytes,zerocopy::Immutable,zerocopy::KnownLayout",
+        "--with-derive-custom",
+        "drm_i915_query_memory_regions=zerocopy::FromBytes,zerocopy::Immutable,zerocopy::KnownLayout",
         "--allowlist-var",
         "DRM_I915_.+",
         "--allowlist-var",
         "I915_.+",
         "--allowlist-type",
         "drm_i915_.+",
+    ],
+    rustlibs: [
+        "libzerocopy",
     ],
 }
 
@@ -146,12 +160,34 @@ rust_bindgen {
         "--no-prepend-enum-name",
         "--no-doc-comments",
         "--no-layout-tests",
+        "--flexarray-dst",
+        "--with-derive-custom",
+        "drm_xe_mem_region=zerocopy::FromBytes,zerocopy::Immutable,zerocopy::KnownLayout",
+        "--with-derive-custom",
+        "drm_xe_query_mem_regions=zerocopy::FromBytes,zerocopy::Immutable,zerocopy::KnownLayout",
+        "--with-derive-custom",
+        "drm_xe_query_config=zerocopy::FromBytes,zerocopy::Immutable,zerocopy::KnownLayout",
+        "--with-derive-custom",
+        "drm_xe_query_engines=zerocopy::FromBytes,zerocopy::Immutable,zerocopy::KnownLayout",
+        "--with-derive-custom",
+        "drm_xe_query_gt_list=zerocopy::FromBytes,zerocopy::Immutable,zerocopy::KnownLayout",
+        "--with-derive-custom",
+        "drm_xe_query_topology_mask=zerocopy::FromBytes,zerocopy::Immutable,zerocopy::KnownLayout",
+        "--with-derive-custom",
+        "drm_xe_oa_unit=zerocopy::FromBytes,zerocopy::Immutable,zerocopy::KnownLayout",
+        "--with-derive-custom",
+        "drm_xe_query_oa_units=zerocopy::FromBytes,zerocopy::Immutable,zerocopy::KnownLayout",
+        "--with-derive-custom",
+        "drm_xe_query_eu_stall=zerocopy::FromBytes,zerocopy::Immutable,zerocopy::KnownLayout",
         "--allowlist-var",
         "DRM_XE_.+",
         "--allowlist-var",
         "XE_.+",
         "--allowlist-type",
         "drm_xe_.+",
+    ],
+    rustlibs: [
+        "libzerocopy",
     ],
 }
 
@@ -220,6 +256,9 @@ rust_library {
     srcs: [
         ":libi915_drm_h_bindgen_internal",
     ],
+    rustlibs: [
+        "libzerocopy",
+    ],
 }
 
 rust_library {
@@ -255,5 +294,8 @@ rust_library {
     host_supported: true,
     srcs: [
         ":libxe_drm_h_bindgen_internal",
+    ],
+    rustlibs: [
+        "libzerocopy",
     ],
 }
